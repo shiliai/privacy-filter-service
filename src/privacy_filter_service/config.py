@@ -71,7 +71,9 @@ class ServiceConfig(BaseModel):
     device: Literal["cuda", "cpu"] = "cuda"
     output_mode: Literal["typed", "redacted"] = "typed"
     decode_mode: Literal["viterbi", "argmax"] = "viterbi"
-    decode_backend: Literal["upstream", "jit_gpu"] = "upstream"
+    decode_backend: Literal["upstream", "jit_gpu", "gguf_cpu"] = "upstream"
+    gguf_library: Path | None = None
+    gguf_threads: int = Field(default=0, ge=0, le=256)
     model_path: str
     log_level: str = "INFO"
 
@@ -95,7 +97,13 @@ class Settings(BaseModel):
     def validate_backend_constraints(self) -> Settings:
         if self.service.decode_backend == "jit_gpu" and self.service.device != "cuda":
             raise ValueError('decode_backend="jit_gpu" requires service.device="cuda"')
-        if self.service.device == "cpu" and self.hook.max_file_bytes > 1024:
+        if self.service.decode_backend == "gguf_cpu":
+            svc = self.service
+            if (svc.device, svc.output_mode, svc.decode_mode) != ("cpu", "typed", "viterbi"):
+                raise ValueError("gguf_cpu requires cpu, typed and viterbi")
+            if not svc.gguf_library or not svc.gguf_library.is_absolute():
+                raise ValueError("gguf_cpu requires an absolute gguf_library path")
+        elif self.service.device == "cpu" and self.hook.max_file_bytes > 1024:
             raise ValueError(
                 'service.device="cpu" requires hook.max_file_bytes <= 1024'
             )
