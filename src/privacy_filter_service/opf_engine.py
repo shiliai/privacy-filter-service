@@ -13,6 +13,7 @@ from opf._api import OPF, RedactionResult as OPFRedactionResult
 from privacy_filter_service.config import ServiceConfig, Settings, load_settings
 from privacy_filter_service.fast_predict import redact_with_gpu_decode
 from privacy_filter_service.models import RedactionResult
+from privacy_filter_service.gguf_cpu import GGUFEngine
 
 
 CUDA_CACHE_RELEASE_MIN_CHARS = 65_536
@@ -25,9 +26,9 @@ class OPFEngine:
         self.device: Literal["cuda", "cpu"] = service_settings.device
         self.output_mode: Literal["typed", "redacted"] = service_settings.output_mode
         self.decode_mode: Literal["viterbi", "argmax"] = service_settings.decode_mode
-        self.decode_backend: Literal["upstream", "jit_gpu"] = (
-            service_settings.decode_backend
-        )
+        self.decode_backend = service_settings.decode_backend
+        self._settings = service_settings
+        self._gguf: GGUFEngine | None = None
         self.model_path: str = service_settings.model_path
         self.ready: bool = False
         self._opf: OPF | None = None
@@ -43,6 +44,12 @@ class OPFEngine:
             if self.ready:
                 return
             self._validate_device()
+            if self.decode_backend == "gguf_cpu":
+                native = await asyncio.to_thread(GGUFEngine, self._settings)
+                await asyncio.to_thread(native.redact, "test")
+                self._gguf = native
+                self.ready = True
+                return
             opf = OPF(
                 model=self.model_path,
                 device=self.device,
@@ -58,6 +65,8 @@ class OPFEngine:
     async def redact(self, text: str) -> RedactionResult:
         await self.warmup()
         async with self._lock:
+            if self._gguf:
+                return await asyncio.to_thread(self._gguf.redact, text)
             opf = self._require_opf()
             try:
                 result: str | OPFRedactionResult = self._redact_with_backend(opf, text)
@@ -70,6 +79,8 @@ class OPFEngine:
     async def redact_batch(self, texts: list[str]) -> list[RedactionResult]:
         await self.warmup()
         async with self._lock:
+            if self._gguf:
+                return [await asyncio.to_thread(self._gguf.redact, text) for text in texts]
             opf = self._require_opf()
             results: list[RedactionResult] = []
             for text in texts:

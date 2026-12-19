@@ -72,7 +72,8 @@ _pf_post_redact() {
   url="$(pf_url)/redact"
   timeout="${PRIVACY_FILTER_TIMEOUT_S:-}"
   [ -n "$timeout" ] || timeout="$(git config --global --get privacyfilter.timeout 2>/dev/null || true)"
-  [ -n "$timeout" ] || timeout=5
+  # Allow CPU inference on large payloads; explicit timeout overrides win.
+  [ -n "$timeout" ] || timeout=$((5 + ${#payload} / 2048))
   response="$(printf '%s' "$payload" | curl -fsS --max-time "$timeout" -X POST \
     -H 'Content-Type: application/json' --data-binary @- \
     --write-out $'\n%{http_code}' "$url" 2>/dev/null)" || return 1
